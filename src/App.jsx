@@ -432,6 +432,35 @@ function getSizePack(sku, brandAbbr, prepackDefaults, styleOverrides) {
   return { master_qty: mq, inner_qty: info.inner_qty, sizes: [[sized, mq]], _sized: sized };
 }
 
+// ── Size packs read from the filed packing lists and production orders (Dec 28 2026) ──
+// The server sends them with /prepack-defaults: {on, packs: [[master, inner, sizes], ...],
+// styles: {STYLE: index}}. Priority: Override Tool, then this, then the rules, like the desktop
+// (getAutoPack) and the server's exports. Where a pack came from shows on the desktop admin window only.
+let _autoPacks = null;
+function setAutoPacks(data) { _autoPacks = data && data.on ? { packs: data.packs || [], styles: data.styles || {} } : null; }
+function _autoPackBase(sku) {
+  const m = String(sku || "").toUpperCase().split(" ")[0].match(/(?:^|[^A-Z0-9])([A-Z]{6}\d{3}[A-Z]{3}|[A-Z]{7}\d{2}[A-Z]{3})(?![A-Z0-9])/);
+  return m ? m[1] : "";
+}
+// "14-14.5 (S)", "S (14-14.5)" and "S" are the same size
+function _packSizeKey(name) {
+  const t = String(name || "").toUpperCase().trim();
+  let m;
+  if ((m = t.match(/^(\d{2})(?:\.5)?(?:-\d{2}(?:\.5)?)?\s*\/\s*(\d{2})/))) return "N" + m[1] + "/" + m[2];
+  if ((m = t.match(/^(\d{2})\s*X\s*(\d{2})$/))) return "W" + m[1] + "X" + m[2];
+  if ((m = t.match(/^(\d{2})\s*(?:X\s*)?(S|R|L)(?:HORT|EG|EGULAR|ONG)?$/))) return "C" + m[1] + m[2];
+  const a = (m = t.match(/\(([A-Z0-9]{1,4})\)/)) || (m = t.match(/^([A-Z0-9]{1,4})(?:\s*\(|$)/)) ? m[1] : t;
+  return "A" + ({ XXL: "2XL", XXXL: "3XL", SMALL: "S", MEDIUM: "M", LARGE: "L" }[a] || a);
+}
+function getAutoPack(sku, rule) {
+  const base = _autoPacks ? _autoPackBase(sku) : "";
+  const row = base && _autoPacks.packs[_autoPacks.styles[base]];
+  if (!row) return null;
+  const names = {};
+  ((rule && rule.sizes) || []).forEach(x => { names[_packSizeKey(x[0])] = x[0]; });
+  return { master_qty: row[0], inner_qty: row[1] || "", sizes: row[2].map(x => [names[_packSizeKey(x[0])] || x[0], x[1]]) };
+}
+
 function _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides) {
   // Check style override sizePack first (matches desktop). An override with an
   // EMPTY size list is skipped, like desktop _getSizePackInfoBase and every server
@@ -440,11 +469,11 @@ function _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides) {
     const ov = getStyleOverride(sku, styleOverrides);
     if (ov && ov.sizePack && Array.isArray(ov.sizePack.sizes) && ov.sizePack.sizes.length > 0) return ov.sizePack;
   }
-  // Try S3-backed prepack defaults first (scoring system matches desktop)
-  if (prepackDefaults && prepackDefaults.length > 0) {
-    const matched = matchPrepackDefault(sku, brandAbbr, prepackDefaults);
-    if (matched) return matched;
-  }
+  // Then what the style really ships in, else the prepack rule (scoring system matches desktop)
+  const matched = prepackDefaults && prepackDefaults.length > 0 ? matchPrepackDefault(sku, brandAbbr, prepackDefaults) : null;
+  const auto = getAutoPack(sku, matched);
+  if (auto) return auto;
+  if (matched) return matched;
   // Fallback to hardcoded
   if (brandAbbr === "VD") return SIZE_PACKS["Von Dutch"];
   const fit = getFitFromSKU(sku, styleOverrides);
@@ -7812,6 +7841,7 @@ export default function VersaInventoryApp() {
         const resp = await fetch(`${API_URL}/prepack-defaults`, { signal: c.signal });
         if (!resp.ok) return;
         const json = await resp.json();
+        setAutoPacks(json.auto_packs);
         setPrepackDefaults(Array.isArray(json.defaults) ? json.defaults : []);
         console.log("✓ Prepack defaults loaded:", (json.defaults || []).length);
       } catch (e) { console.warn("Prepack defaults unavailable:", e.message); }
