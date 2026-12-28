@@ -444,13 +444,14 @@ function _autoPackBase(sku) {
 }
 // "14-14.5 (S)", "S (14-14.5)" and "S" are the same size
 function _packSizeKey(name) {
-  const t = String(name || "").toUpperCase().trim();
+  const t = String(name || "").toUpperCase().trim().replace(/^SMALL\b/, "S").replace(/^MEDIUM\b/, "M")
+    .replace(/^(\d?)(X*)[- ]?LARGE\b/, (_, n, x) => n ? n + "XL" : x.length > 1 ? x.length + "XL" : x + "L");
   let m;
-  if ((m = t.match(/^(\d{2})(?:\.5)?(?:-\d{2}(?:\.5)?)?\s*\/\s*(\d{2})/))) return "N" + m[1] + "/" + m[2];
+  if ((m = t.match(/^(\d{2}(?:\.5)?)(?:-\d{2}(?:\.5)?)?\s*\/\s*(\d{2})/))) return "N" + m[1] + "/" + m[2];
   if ((m = t.match(/^(\d{2})\s*X\s*(\d{2})$/))) return "W" + m[1] + "X" + m[2];
   if ((m = t.match(/^(\d{2})\s*(?:X\s*)?(S|R|L)(?:HORT|EG|EGULAR|ONG)?$/))) return "C" + m[1] + m[2];
   const a = (m = t.match(/\(([A-Z0-9]{1,4})\)/)) || (m = t.match(/^([A-Z0-9]{1,4})(?:\s*\(|$)/)) ? m[1] : t;
-  return "A" + ({ XXL: "2XL", XXXL: "3XL", SMALL: "S", MEDIUM: "M", LARGE: "L" }[a] || a);
+  return "A" + ({ XXL: "2XL", XXXL: "3XL" }[a] || a);
 }
 function getAutoPack(sku, rule) {
   const base = _autoPacks ? _autoPackBase(sku) : "";
