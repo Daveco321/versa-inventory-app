@@ -420,8 +420,9 @@ function parseSizedSkuLabel(sku) {
   return null;
 }
 
-function getSizePack(sku, brandAbbr, prepackDefaults, styleOverrides) {
-  const info = _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides);
+// order = a production order: its own pack when that order is packed another way than the style.
+function getSizePack(sku, brandAbbr, prepackDefaults, styleOverrides, order) {
+  const info = _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides, order);
   const sized = parseSizedSkuLabel(sku);
   if (!sized) return info;
   // an override keyed EXACTLY to this sized SKU still wins (deliberate choice)
@@ -437,7 +438,7 @@ function getSizePack(sku, brandAbbr, prepackDefaults, styleOverrides) {
 // styles: {STYLE: index}}. Priority: Override Tool, then this, then the rules, like the desktop
 // (getAutoPack) and the server's exports. Where a pack came from shows on the desktop admin window only.
 let _autoPacks = null;
-function setAutoPacks(data) { _autoPacks = data && data.on ? { packs: data.packs || [], styles: data.styles || {} } : null; }
+function setAutoPacks(data) { _autoPacks = data && data.on ? { packs: data.packs || [], styles: data.styles || {}, po: data.po || {} } : null; }
 function _autoPackBase(sku) {
   const m = String(sku || "").toUpperCase().split(" ")[0].match(/(?:^|[^A-Z0-9])([A-Z]{6}\d{3}[A-Z]{3}|[A-Z]{7}\d{2}[A-Z]{3})(?![A-Z0-9])/);
   return m ? m[1] : "";
@@ -453,16 +454,20 @@ function _packSizeKey(name) {
   const a = (m = t.match(/\(([A-Z0-9]{1,4})\)/)) || (m = t.match(/^([A-Z0-9]{1,4})(?:\s*\(|$)/)) ? m[1] : t;
   return "A" + ({ XXL: "2XL", XXXL: "3XL" }[a] || a);
 }
-function getAutoPack(sku, rule) {
+function _orderPackIndex(sku, order) {   // undefined when the order is packed like the style
+  const own = _autoPacks && order ? _autoPacks.po[_autoPackBase(sku)] : null;
+  return own ? own[String(order).replace(/\s/g, "").toUpperCase()] : undefined;
+}
+function getAutoPack(sku, rule, order) {
   const base = _autoPacks ? _autoPackBase(sku) : "";
-  const row = base && _autoPacks.packs[_autoPacks.styles[base]];
+  const row = base && _autoPacks.packs[_orderPackIndex(sku, order) ?? _autoPacks.styles[base]];
   if (!row) return null;
   const names = {};
   ((rule && rule.sizes) || []).forEach(x => { names[_packSizeKey(x[0])] = x[0]; });
   return { master_qty: row[0], inner_qty: row[1] || "", sizes: row[2].map(x => [names[_packSizeKey(x[0])] || x[0], x[1]]) };
 }
 
-function _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides) {
+function _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides, order) {
   // Check style override sizePack first (matches desktop). An override with an
   // EMPTY size list is skipped, like desktop _getSizePackInfoBase and every server
   // export: it is incomplete data and would hide the rule (Von Dutch jewelry).
@@ -472,7 +477,7 @@ function _getSizePackBase(sku, brandAbbr, prepackDefaults, styleOverrides) {
   }
   // Then what the style really ships in, else the prepack rule (scoring system matches desktop)
   const matched = prepackDefaults && prepackDefaults.length > 0 ? matchPrepackDefault(sku, brandAbbr, prepackDefaults) : null;
-  const auto = getAutoPack(sku, matched);
+  const auto = getAutoPack(sku, matched, order);
   if (auto) return auto;
   if (matched) return matched;
   // Fallback to hardcoded
@@ -3394,7 +3399,14 @@ function ProductDetailModal({ item, onClose, onAddToCart, filterMode, prodData, 
   if (!item) return null;
   const fabric = getFabricFromSKU(item.sku, styleOverrides);
   const fit = getFitFromSKU(item.sku, styleOverrides);
-  const sp = getSizePack(item.sku, item.brand_abbr || item.brand, prepackDefaults, styleOverrides);
+  // opened from one delivery: that order's own pack (David, Dec 29 2026)
+  const sp = getSizePack(item.sku, item.brand_abbr || item.brand, prepackDefaults, styleOverrides, item._flow_production);
+  const orderPack = (order) => {   // the pack of an order that is packed another way than the style, else null
+    if (_orderPackIndex(item.sku, order) === undefined) return null;
+    const own = getSizePack(item.sku, item.brand_abbr || item.brand, prepackDefaults, styleOverrides, order);
+    const usual = getSizePack(item.sku, item.brand_abbr || item.brand, prepackDefaults, styleOverrides);
+    return JSON.stringify(own.sizes) === JSON.stringify(usual.sizes) ? null : own;   // set by hand, or one single size
+  };
   const totalStock = (item.jtw||0)+(item.tr||0)+(item.dcw||0)+(item.qa||0)+(item.nj||0)+(item.abfi||0);
   // Use the pre-computed total_ats from rebuildBrands (already includes incoming - committed - allocated)
   // Falls back to manual recomputation for raw items that haven't been processed
@@ -3707,6 +3719,9 @@ function ProductDetailModal({ item, onClose, onAddToCart, filterMode, prodData, 
                             </>
                           )}
                         </div>
+                        {(() => { const own = orderPack(p.production); return own && (
+                          <div style={{ padding:"0 10px 6px",fontSize:10,lineHeight:1.4,color:"#6d28d9" }}>This order is packed {own.sizes.map(x => `${x[0]} ${x[1]}`).join(" · ")} ({own.master_qty} per carton)</div>
+                        ); })()}
                       </div>
                     ))}
                   </>
@@ -7842,6 +7857,7 @@ export default function VersaInventoryApp() {
         const resp = await fetch(`${API_URL}/prepack-defaults`, { signal: c.signal });
         if (!resp.ok) return;
         const json = await resp.json();
+        if (_unchangedFeed("prepacks", [json.auto_packs, json.defaults])) return;
         setAutoPacks(json.auto_packs);
         setPrepackDefaults(Array.isArray(json.defaults) ? json.defaults : []);
         console.log("✓ Prepack defaults loaded:", (json.defaults || []).length);
@@ -7905,7 +7921,7 @@ export default function VersaInventoryApp() {
       // cycle (each re-renders only when it changed), so an open app never pairs fresh stock
       // with old orders, allocations or production (David, Nov 19 2026).
       await Promise.all([
-        loadProduction(), loadAllocations(), loadApo(), loadOpenOrders(15000, true), loadDeductionAssignments()
+        loadProduction(), loadAllocations(), loadApo(), loadOpenOrders(15000, true), loadDeductionAssignments(), loadPrepackDefaults()
       ]).catch(() => {});
       refreshing = false;
     };
